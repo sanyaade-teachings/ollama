@@ -118,7 +118,7 @@ func temp() error {
 		}
 
 		// do sampling
-		f64s, err = sample.Sample(f64s, sample.TopK(2), sample.Weighed())
+		f64s, err = sample.Sample(f64s, sample.MinP(0.8), sample.Weighed())
 		if err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package sample
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 
@@ -36,11 +37,15 @@ func (softmax) Sample(t []float64) ([]float64, error) {
 
 // TODO: result could be cached
 func computeSoftmax(t []float64) ([]float64, error) {
-	floatSum := floats.Sum(t)
-	floats.Scale(1.0/floatSum, t)
 	for i := range t {
 		t[i] = math.Exp(t[i])
 	}
+
+	floatSum := floats.Sum(t)
+	if floatSum == 0 {
+		return nil, errors.New("no valid tokens found")
+	}
+	floats.Scale(1.0/floatSum, t)
 	return t, nil
 }
 
@@ -54,20 +59,17 @@ func (k TopK) Sample(t []float64) ([]float64, error) {
 		return t, nil
 	}
 
-	// Create indices slice
 	indices := make([]int, len(t))
 	for i := range indices {
 		indices[i] = i
 	}
 
-	// Sort indices by values in descending order
 	sort.Slice(indices, func(i, j int) bool {
 		return t[indices[i]] > t[indices[j]]
 	})
 
-	// Set all values after top k to -inf
 	for _, idx := range indices[k:] {
-		t[idx] = math.Inf(-1)
+		t[idx] = math.NaN()
 	}
 
 	return t, nil
@@ -77,16 +79,15 @@ type TopP float32
 
 func (p TopP) Sample(t []float64) ([]float64, error) {
 	if p <= 0 || p >= 1 {
-		return t, nil
+		return nil, errors.New("p must be between 0 and 1")
 	}
+	fmt.Printf("p: %v\n", p)
 
-	// Convert to probabilities using softmax
 	probs, err := computeSoftmax(t)
 	if err != nil {
 		return nil, err
 	}
 
-	// Sort by probability (descending)
 	indices := make([]int, len(probs))
 	for i := range indices {
 		indices[i] = i
@@ -95,19 +96,23 @@ func (p TopP) Sample(t []float64) ([]float64, error) {
 		return probs[indices[i]] > probs[indices[j]]
 	})
 
-	// Keep tokens until cumsum exceeds p
 	cumsum := 0.0
 	for i, idx := range indices {
 		cumsum += probs[idx]
 		if cumsum > float64(p) {
-			// Zero out all remaining logits
 			for _, idx := range indices[i+1:] {
-				t[idx] = -math.Inf(-1)
+				t[idx] = math.NaN()
 			}
 			break
 		}
 	}
 
+	// Print first 5 values after sorting by probability
+	var topFive []float64
+	for i := 0; i < 5 && i < len(indices); i++ {
+		topFive = append(topFive, t[indices[i]])
+	}
+	fmt.Printf("t[:5]: %v\n", topFive)
 	return t, nil
 }
 
@@ -115,16 +120,22 @@ type MinP float32
 
 func (p MinP) Sample(t []float64) ([]float64, error) {
 	probs, err := computeSoftmax(t)
+	fmt.Printf("probs: %v\n", probs[:5])
 	if err != nil {
 		return nil, err
 	}
+	copied := make([]float64, len(t))
+	copy(copied, probs)
+	sort.Slice(copied, func(i, j int) bool { return copied[i] > copied[j] })
+	fmt.Printf("copied: %v\n", copied[:5])
 
 	maxProb := floats.Max(probs)
 	pThreshold := float64(p) * maxProb
+	fmt.Printf("pThreshold: %v\n", pThreshold)
 
 	for i := range probs {
 		if probs[i] < pThreshold {
-			t[i] = -math.Inf(-1)
+			t[i] = math.NaN()
 		}
 	}
 
@@ -138,9 +149,23 @@ func Weighed() Sampler {
 }
 
 func (s weighed) Sample(t []float64) ([]float64, error) {
-	w := sampleuv.NewWeighted(t, nil)
+	logits := make([]float64, 0, len(t))
+	indices := make([]int, 0, len(t))
+	for i, logit := range t {
+		if !math.IsNaN(logit) {
+			logits = append(logits, logit)
+			indices = append(indices, i)
+		}
+	}
+
+	if len(logits) == 0 {
+		return nil, errors.New("no valid tokens found")
+	}
+
+	w := sampleuv.NewWeighted(logits, nil)
 	if v, ok := w.Take(); ok {
-		return []float64{float64(v)}, nil
+		originalIndex := indices[v]
+		return []float64{float64(originalIndex)}, nil
 	}
 	return nil, errors.New("no valid token found")
 }
